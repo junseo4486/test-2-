@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>24명 자리배치표</title>
+  <!-- Tailwind (CDN) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Bootstrap (for buttons/utilities) -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <!-- SweetAlert2 -->
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <style>
+    body { background: radial-gradient(1000px 600px at 10% 10%, #1f2a44 0%, #0f172a 45%, #0b1220 100%); }
+    .card-glass { background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.15); box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+    .desk { position: relative; user-select: none; }
+    .desk.locked { outline: 2px dashed rgba(255,255,255,.35); }
+    .desk .pin { position: absolute; top: 6px; right: 6px; font-size: 12px; opacity: .8; }
+    .desk.drag-over { outline: 3px solid rgba(99,102,241,.8); }
+    .print-area { background: white; color: #111827; }
+    @media print {
+      body { background: white !important; }
+      .no-print { display: none !important; }
+      .print-area { box-shadow: none !important; border: none !important; }
+      .desk { border: 1px solid #e5e7eb !important; }
+    }
+  </style>
+</head>
+<body class="min-h-screen p-6 text-white">
+  <div class="max-w-6xl mx-auto">
+    <header class="no-print flex items-center justify-between mb-4">
+      <h1 class="text-2xl font-extrabold tracking-tight">24명 자리배치표</h1>
+      <div class="flex flex-wrap gap-2">
+        <button id="btnShuffle" class="btn btn-primary">섞기</button>
+        <button id="btnEdit" class="btn btn-outline-light">이름 편집</button>
+        <button id="btnLockHint" class="btn btn-outline-info">좌석 잠금</button>
+        <button id="btnCopy" class="btn btn-outline-secondary">표 복사</button>
+        <button id="btnPrint" class="btn btn-outline-secondary">인쇄</button>
+        <button id="btnReset" class="btn btn-danger">초기화</button>
+      </div>
+    </header>
+
+    <!-- Grid / Print Area -->
+    <section id="board" class="print-area card-glass rounded-2xl p-4">
+      <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3" id="grid"></div>
+      <p class="no-print mt-3 text-sm text-gray-300">Tip: 좌석을 <b>드래그 앤 드롭</b>으로 서로 교환할 수 있고, 좌석을 클릭하면 <b>잠금/해제</b>됩니다. 잠긴 좌석은 섞기에서 제외됩니다.</p>
+    </section>
+
+    <footer class="no-print opacity-70 text-xs mt-4">로컬 저장소에 자동 저장됩니다.</footer>
+  </div>
+
+  <script>
+    // ===== Constants & Keys =====
+    const COUNT = 24;
+    const KEY = {
+      NAMES: 'seat24:names',
+      LAYOUT: 'seat24:layout',
+      LOCKS: 'seat24:locks'
+    };
+
+    // ===== State =====
+    let names = load(KEY.NAMES) || Array.from({length: COUNT}, (_, i) => `학생 ${i+1}`);
+    let layout = load(KEY.LAYOUT) || Array.from({length: COUNT}, (_, i) => i); // index of names
+    let locks = load(KEY.LOCKS) || Array.from({length: COUNT}, () => false);   // seat locked?
+
+    // ===== Utilities =====
+    function save(k, v){ localStorage.setItem(k, JSON.stringify(v)); }
+    function load(k){ try { return JSON.parse(localStorage.getItem(k)); } catch(e){ return null; } }
+    function shuffleArray(arr){
+      const a = arr.slice();
+      for(let i=a.length-1;i>0;i--){
+        const j = Math.floor(Math.random()*(i+1));
+        [a[i], a[j]] = [a[j], a[i]];
+      }
+      return a;
+    }
+
+    // ===== Rendering =====
+    const gridEl = document.getElementById('grid');
+    function seatHTML(idx, name){
+      const isLocked = locks[idx];
+      return `
+        <div class="desk rounded-xl bg-white/80 text-gray-900 p-3 shadow-md hover:shadow-lg transition relative select-none ${isLocked? 'locked' : ''}"
+             draggable="true" data-seat="${idx}">
+          <div class="text-xs text-gray-600 mb-1">좌석 ${idx+1}</div>
+          <div class="text-lg font-semibold">${name}</div>
+          <span class="pin" title="잠금">${isLocked? '🔒' : '🔓'}</span>
+        </div>
+      `;
+    }
+
+    function render(){
+      gridEl.innerHTML = '';
+      for(let seat=0; seat<COUNT; seat++){
+        const name = names[ layout[seat] ] || '';
+        gridEl.insertAdjacentHTML('beforeend', seatHTML(seat, name));
+      }
+      bindSeatEvents();
+    }
+
+    // ===== Drag & Drop (swap) =====
+    let dragSeat = null;
+    function bindSeatEvents(){
+      gridEl.querySelectorAll('.desk').forEach($seat => {
+        $seat.addEventListener('click', toggleLock);
+        $seat.addEventListener('dragstart', e => {
+          dragSeat = Number($seat.dataset.seat);
+          e.dataTransfer.effectAllowed = 'move';
+        });
+        $seat.addEventListener('dragover', e => { e.preventDefault(); $seat.classList.add('drag-over'); });
+        $seat.addEventListener('dragleave', () => $seat.classList.remove('drag-over'));
+        $seat.addEventListener('drop', e => {
+          e.preventDefault();
+          $seat.classList.remove('drag-over');
+          const targetSeat = Number($seat.dataset.seat);
+          if(dragSeat === null || dragSeat === targetSeat) return;
+          // Swap occupants
+          const a = dragSeat, b = targetSeat;
+          const canSwap = !locks[a] && !locks[b];
+          if(!canSwap){
+            Swal.fire({icon:'warning', title:'잠긴 좌석', text:'잠긴 좌석과는 교환할 수 없습니다.'});
+            return;
+          }
+          [layout[a], layout[b]] = [layout[b], layout[a]];
+          save(KEY.LAYOUT, layout);
+          render();
+        });
+      });
+    }
+
+    function toggleLock(e){
+      const seat = Number(e.currentTarget.dataset.seat);
+      locks[seat] = !locks[seat];
+      save(KEY.LOCKS, locks);
+      render();
+    }
+
+    // ===== Shuffle (respect locks) =====
+    function shuffleSeats(){
+      const freeSeats = [];
+      const freePeople = [];
+      for(let seat=0; seat<COUNT; seat++){
+        if(!locks[seat]) freeSeats.push(seat);
+      }
+      // collect people currently sitting on free seats
+      freeSeats.forEach(seat => freePeople.push(layout[seat]));
+      const shuffled = shuffleArray(freePeople);
+      freeSeats.forEach((seat, i) => { layout[seat] = shuffled[i]; });
+      save(KEY.LAYOUT, layout);
+      render();
+      Swal.fire({icon:'success', title:'섞기 완료', text:'잠긴 좌석을 제외하고 재배치했습니다.', confirmButtonColor:'#4f46e5'});
+    }
+
+    // ===== Edit Names =====
+    async function editNames(){
+      const current = names.map((n, i)=> `${i+1}. ${n}`).join('\n');
+      const { value: text } = await Swal.fire({
+        title: '이름 편집 (줄바꿈으로 구분)',
+        input: 'textarea',
+        inputValue: current,
+        inputAttributes: { 'aria-label': '이름을 줄마다 하나씩 입력' },
+        showCancelButton: true,
+        confirmButtonText: '저장',
+        cancelButtonText: '취소',
+        confirmButtonColor:'#4f46e5'
+      });
+      if(text === undefined) return;
+      // parse
+      const lines = text.split('\n').map(s=> s.replace(/^\d+\.\s*/,'').trim()).filter(Boolean);
+      if(lines.length === 0){
+        Swal.fire({icon:'error', title:'입력 없음', text:'최소 1명 이상의 이름을 입력하세요.'});
+        return;
+      }
+      // Fill to COUNT
+      while(lines.length < COUNT) lines.push(`학생 ${lines.length+1}`);
+      names = lines.slice(0, COUNT);
+      save(KEY.NAMES, names);
+      render();
+    }
+
+    // ===== Copy Table as text =====
+    async function copyTable(){
+      const rows = [];
+      // Assume 6 columns for output
+      const COLS = 6;
+      for(let i=0;i<COUNT;i++){
+        const seat = i;
+        const person = names[ layout[seat] ];
+        rows.push(person);
+      }
+      const lines = [];
+      for(let r=0; r<COUNT; r+=COLS){
+        lines.push(rows.slice(r, r+COLS).join(' | '));
+      }
+      await navigator.clipboard.writeText(lines.join('\n'));
+      Swal.fire({icon:'success', title:'복사됨', text:'자리배치 텍스트가 클립보드에 복사되었습니다.'});
+    }
+
+    // ===== Reset =====
+    async function resetAll(){
+      const res = await Swal.fire({
+        icon:'warning', title:'초기화하시겠습니까?', text:'이름/배치/잠금 정보가 모두 삭제됩니다.', showCancelButton:true,
+        confirmButtonText:'초기화', cancelButtonText:'취소', confirmButtonColor:'#dc2626'
+      });
+      if(!res.isConfirmed) return;
+      localStorage.removeItem(KEY.NAMES);
+      localStorage.removeItem(KEY.LAYOUT);
+      localStorage.removeItem(KEY.LOCKS);
+      names = Array.from({length: COUNT}, (_, i) => `학생 ${i+1}`);
+      layout = Array.from({length: COUNT}, (_, i) => i);
+      locks = Array.from({length: COUNT}, () => false);
+      render();
+      Swal.fire({icon:'success', title:'초기화 완료'});
+    }
+
+    // ===== Print =====
+    function printPage(){ window.print(); }
+
+    // ===== Lock hint =====
+    function lockHint(){
+      Swal.fire({
+        icon: 'info', title: '좌석 잠금',
+        html: '좌석을 <b>클릭</b>하면 🔒/🔓 가 전환됩니다.<br>잠긴 좌석은 섞기에서 제외되고 드래그 교환도 막혀요.',
+        confirmButtonColor:'#0ea5e9'
+      });
+    }
+
+    // ===== Bind buttons =====
+    document.getElementById('btnShuffle').addEventListener('click', shuffleSeats);
+    document.getElementById('btnEdit').addEventListener('click', editNames);
+    document.getElementById('btnCopy').addEventListener('click', copyTable);
+    document.getElementById('btnPrint').addEventListener('click', printPage);
+    document.getElementById('btnReset').addEventListener('click', resetAll);
+    document.getElementById('btnLockHint').addEventListener('click', lockHint);
+
+    // ===== Init =====
+    render();
+  </script>
+</body>
+</html>
